@@ -563,6 +563,7 @@ class LiveSession:
             info, stream, headers = resolve(cfg.source)
             if len(stream) > 1:
                 self._note("Recording video and audio separately")
+            self.credit = cfg.streamer.strip() or info.get("channel") or info.get("uploader") or ""
             self.title = info.get("title") or info.get("uploader") or "Live"
             for pat in (r"\s*\d{4}-\d{2}-\d{2} \d{2}:\d{2}$",):
                 self.title = re.sub(pat, "", self.title)
@@ -724,7 +725,14 @@ class LiveSession:
             n = len(self.clips) + 1
             out = self.folder / f"{n:02d} - {safe_name(clip.title, 50)}.mp4"
             try:
-                render.render(raw, clip, str(out), cfg, info, cap, self.abort)
+                from .engine import apply_stream, saved_facecam
+                plan = render.RenderPlan(credit=self.credit)
+                W,H = cfg.target_size(info)
+                mode = render.resolve_framing(cfg,info,W,H)
+                if mode=="facecam" or (cfg.framing.lower()=="auto" and H>W and info.width>info.height):
+                    apply_stream(plan,saved_facecam(cfg.source) or [],cfg,mode,raw,clip,info,self.abort,
+                                 cap,self._note,lambda *_: None)
+                render.render(raw, clip, str(out), cfg, info, cap, self.abort,plan=plan)
             except BaseException:
                 render.cleanup_partial(str(out))
                 raise
@@ -733,7 +741,7 @@ class LiveSession:
                 render.thumbnail(str(out), str(th), min(clip.duration * 0.35, 3.0), self.abort)
             except Exception:
                 th = None
-            rec_d = {"file": out.name, "thumb": f".thumbs/{th.name}" if th else "",
+            rec_d = {"plan":plan.to_dict(), "file": out.name, "thumb": f".thumbs/{th.name}" if th else "",
                      "start": m.start, "end": m.end, "score": clip.score or None, "signal_score": None,
                      "llm_score": clip.llm_score, "title": clip.title, "hook": clip.hook,
                      "reason": clip.reason or ("Clipped by you" if m.manual else f"Spike in {m.reason}"),

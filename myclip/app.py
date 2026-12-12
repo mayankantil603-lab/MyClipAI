@@ -21,6 +21,19 @@ def main() -> int:
     app.setApplicationName("MyClip AI")
     app.setOrganizationName("MyClipAI")
     app.setStyle("Fusion")
+    # Let people select and copy any text label (titles, reasons, settings, logs, errors).
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QLabel
+
+    class _SelectableText(QObject):
+        def eventFilter(self, obj, ev):  # noqa: N802
+            if ev.type() == QEvent.Type.Polish and isinstance(obj, QLabel):
+                if not (obj.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse):
+                    obj.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            return False
+
+    app._selectable_text = _SelectableText(app)
+    app.installEventFilter(app._selectable_text)
     from PySide6.QtCore import QSettings
     from .ui import theme
     saved = QSettings("MyClipAI", "MyClipAI").value("accent", theme.DEFAULT_ACCENT)

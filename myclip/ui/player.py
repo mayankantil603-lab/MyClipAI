@@ -281,11 +281,24 @@ class PlayerDialog(QDialog):
         w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(4, 14, 4, 4); v.setSpacing(10)
         v.addWidget(label("Drag the box onto your facecam. It goes on top and the gameplay below. "
                           "The box is remembered for this video.", "faint", wrap=True))
+        from PySide6.QtWidgets import QComboBox
+        controls = QHBoxLayout()
+        self.layout_choice = QComboBox()
+        self.layout_choice.addItems(["Gameplay + camera","Conversation","Whole source"])
+        self.byline = QLineEdit()
+        self.byline.setPlaceholderText("Streamer name")
+        controls.addWidget(self.layout_choice)
+        controls.addWidget(self.byline)
+        v.addLayout(controls)
+        self.layout_choice.activated.connect(lambda _: self._dirty("cam"))
+        self.byline.textEdited.connect(lambda _: self._dirty("cam"))
         self.cam_edit = FacecamEditor()
         self.cam_edit.changed.connect(lambda _: self._dirty("cam"))
         v.addWidget(self.cam_edit, 1)
         row = QHBoxLayout()
         self.cam_detect = button("Find it for me", "ghost", "person", on=self._detect_cam)
+        row.addWidget(button("Set as second", "ghost", on=self._second))
+        row.addWidget(button("Single", "ghost", on=self._single))
         row.addWidget(self.cam_detect); row.addStretch(1)
         self.cam_save = button("Save and re-make clip", "primary", on=self.save_cam); self.cam_save.setEnabled(False)
         row.addWidget(self.cam_save)
@@ -351,7 +364,12 @@ class PlayerDialog(QDialog):
         self.tags_lbl.setText(" ".join(c.get("hashtags") or []))
         self._fill_table()
         self.hook_edit.setText(c.get("hook") or (c.get("plan") or {}).get("hook", ""))
-        cam = (c.get("plan") or {}).get("cam") or []
+        plan = c.get("plan") or {}
+        cam = plan.get("cam") or []
+        self.second = None
+        self.byline.setText(plan.get("credit",""))
+        self.layout_choice.setCurrentIndex({"talk":1,"fit":2}.get(plan.get("layout"),0 if cam else 2))
+        self.layout_choice.setToolTip(plan.get("reason",""))
         self.cam_edit.set_box(cam or None)
         self.cam_frame_for = None
         why = editing.can_rerender(self.job, c) if self.job else "This clip's job file is missing."
@@ -591,8 +609,22 @@ class PlayerDialog(QDialog):
     def save_hook(self) -> None:
         self._rerender(hook=self.hook_edit.text().strip(), label_="Re-making the clip with the new hook")
 
+    def _second(self):
+        self.second = list(self.cam_edit.box)
+        self.cam_note.setText("Second saved. Move the box to the first person and choose a layout.")
+        self._dirty("cam")
+
+    def _single(self):
+        self.second = []
+        self._dirty("cam")
+
     def save_cam(self) -> None:
-        self._rerender(cam=list(self.cam_edit.box), label_="Re-making the clip with the facecam on top")
+        layout = ["facecam","talk","fit"][self.layout_choice.currentIndex()]
+        box = [round(x,4) for x in self.cam_edit.box]
+        old = [round(x,4) for x in (self.clip.get("plan") or {}).get("cam",[])]
+        self._rerender(cam=box if layout!="fit" and box!=old else None,
+                       second=self.second if layout!="fit" else None,layout=layout,
+                       credit=self.byline.text(), label_="Updating layout and credit")
 
     def _rerender(self, label_: str, **kw) -> None:
         name = os.path.basename(self.path)

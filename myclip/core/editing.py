@@ -68,7 +68,7 @@ def words_to_transcript(words: list, lang: str = "") -> Transcript:
 
 
 def rerender(folder: str, file_name: str, cancel: threading.Event, words: Optional[list] = None,
-             hook: Optional[str] = None, cam: Optional[list] = None, progress: Progress = None) -> dict:
+             hook: Optional[str] = None, cam: Optional[list] = None, progress: Progress = None, layout=None, credit=None, second=None) -> dict:
     """Re-render one clip in place with new caption words / hook / facecam box. Returns its new record."""
     d = load_job(folder)
     i = find_clip(d, file_name)
@@ -87,9 +87,17 @@ def rerender(folder: str, file_name: str, cancel: threading.Event, words: Option
         c["hook"] = plan.hook
     if cam is not None:
         plan.cam = [round(float(x), 4) for x in cam[:4]]
-        if cfg.framing.lower() != "facecam":
-            cfg.framing = "Facecam"
-            d.setdefault("settings", {})["framing"] = "Facecam"
+        plan.masks = [plan.cam]
+        plan.portraits = []
+        plan.layout = "facecam"
+    if second is not None:
+        plan.masks = [plan.cam,second] if second else [plan.cam]
+        plan.portraits = plan.masks[:] if second else []
+    if layout:
+        plan.layout = layout
+        plan.reason = "Manual edit"
+    if credit is not None:
+        plan.credit = credit.strip()
     tr = words_to_transcript(c.get("words", []), (d.get("settings") or {}).get("language", ""))
     if plan.bleep_mode in ("beep", "mute") and not tr.empty:
         from .bleep import Matcher, apply
@@ -128,7 +136,7 @@ def rerender(folder: str, file_name: str, cancel: threading.Event, words: Option
         c["thumb"] = os.path.relpath(clip.thumb, folder).replace("\\", "/")
     c["hover"] = list(clip.hover)
     c["edited"] = time.strftime("%Y-%m-%d %H:%M")
-    if cam is not None and d.get("source"):
+    if cam is not None and not second and d.get("source"):
         from .engine import save_facecam
         save_facecam(d["source"], plan.cam)
     save_job(folder, d)
@@ -231,3 +239,4 @@ def delete_clip(folder: str, file_name: str) -> None:
     except OSError:
         pass
     save_job(folder, d)
+

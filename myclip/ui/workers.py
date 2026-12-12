@@ -154,6 +154,14 @@ class LiveWorker(QObject):
             self.failed.emit(sources.friendly_error(str(exc)) or exc.__class__.__name__)
 
 
+class _Relay(QObject):
+    """Lives on the GUI thread. Background signals are forwarded here, so the callbacks
+    (which touch buttons, bars and labels) always run on the GUI thread."""
+    done = Signal(object)
+    failed = Signal(str)
+    progress = Signal(float, str)
+
+
 class TaskWorker(QObject):
     """Runs fn(cancel, progress) on a thread. progress(fraction, message)."""
     progress = Signal(float, str)
@@ -177,12 +185,19 @@ class TaskWorker(QObject):
 
 
 def run_task(parent: QObject, fn, on_done=None, on_failed=None, on_progress=None) -> "TaskWorker":
+    """Run fn on a background thread; the callbacks run on the GUI thread."""
     w = TaskWorker(fn)
+    relay = _Relay(parent)                       # created here, on the GUI thread
+    w.done.connect(relay.done)                   # queued to the GUI thread
+    w.failed.connect(relay.failed)
+    w.progress.connect(relay.progress)
     if on_done:
-        w.done.connect(on_done)
+        relay.done.connect(on_done)
     if on_failed:
-        w.failed.connect(on_failed)
+        relay.failed.connect(on_failed)
     if on_progress:
-        w.progress.connect(on_progress)
+        relay.progress.connect(on_progress)
+    for sig in (w.done, w.failed):
+        sig.connect(lambda *_: relay.deleteLater())
     start(parent, w, w.done, w.failed)
     return w

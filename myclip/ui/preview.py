@@ -172,7 +172,7 @@ class CaptionPreview(QWidget):
             self._cover(p, self.frame, QRectF(r.x(), r.y(), fw, top), QRectF(cam[0] * sw, cam[1] * sh, cw, ch))
             self._cover(p, self.frame, QRectF(r.x(), r.y() + top, fw, fh - top))
             p.fillRect(QRectF(r.x(), r.y() + top - 1, fw, 2), QColor(0, 0, 0, 120))
-            cap_pos = max(0.1, (fh - top) / fh - 0.10)
+            cap_pos = 0.15
             hook_y = r.y() + top + fh * 0.03
         else:
             self._cover(p, self.frame, r)

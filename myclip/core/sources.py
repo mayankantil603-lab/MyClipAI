@@ -13,7 +13,7 @@ from typing import Callable, Optional
 from .models import Cancelled, Signals
 from .paths import downloads_dir, safe_name
 
-MAX_BYTES = 8 * 1024 ** 3
+QUALITY_HEIGHT = {"1080p": 1080, "1440p": 1440, "4K": 2160}
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".flv", ".ts", ".wmv"}
 _URL = re.compile(r"^https?://", re.I)
 
@@ -58,12 +58,41 @@ def fetch_info(url: str, cancel: threading.Event, want_comments: bool = False) -
     return info
 
 
-def download(url: str, info: dict, on_progress: Progress, cancel: threading.Event) -> str:
+def _fmt_size(f: dict, duration: float) -> float:
+    s = f.get("filesize") or f.get("filesize_approx")
+    if s:
+        return float(s)
+    tbr = f.get("tbr") or ((f.get("vbr") or 0) + (f.get("abr") or 0))
+    return float(tbr) * 1000 / 8 * duration if (tbr and duration) else 0.0
+
+
+def estimate_size(info: dict, max_height: int) -> float:
+    """Bytes for the best video up to max_height plus the best audio (what download() asks for)."""
+    fmts = [f for f in info.get("formats") or [] if f.get("url") or f.get("fragments")]
+    dur = float(info.get("duration") or 0)
+    video = [f for f in fmts if f.get("vcodec") not in (None, "none") and (f.get("height") or 0) <= max_height]
+    if not video:
+        return float(info.get("filesize") or info.get("filesize_approx") or 0)
+    best_v = max(video, key=lambda f: ((f.get("height") or 0), f.get("tbr") or 0))
+    size = _fmt_size(best_v, dur)
+    if best_v.get("acodec") in (None, "none"):
+        audio = [f for f in fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+        if audio:
+            size += _fmt_size(max(audio, key=lambda f: f.get("abr") or f.get("tbr") or 0), dur)
+    return size
+
+
+def download(url: str, info: dict, on_progress: Progress, cancel: threading.Event, max_height: int = 1080) -> str:
+    """Downloads at the resolution the clips are exported in (no point fetching 4K for 1080p shorts).
+    No fixed size limit: it only checks there's enough free disk space."""
+    import shutil as _sh
     import yt_dlp
-    size = info.get("filesize") or info.get("filesize_approx") or 0
-    if size and size > MAX_BYTES:
-        raise RuntimeError(f"Video is {size / 1024**3:.1f} GB; the limit is 8 GB.")
     out_dir = downloads_dir()
+    est = estimate_size(info, max_height)
+    free = _sh.disk_usage(str(out_dir)).free
+    if est and est * 2.1 + 1024 ** 3 > free:           # video + audio parts, then the merged file
+        raise RuntimeError(f"Not enough free disk space: this video needs about {est * 2.1 / 1024**3:.0f} GB "
+                           f"while downloading, and {free / 1024**3:.0f} GB is free on that drive.")
     stem = safe_name(info.get("title") or "video", 80) + f" [{info.get('id', 'x')}]"
     existing = next((p for p in out_dir.glob(glob_escape(stem) + ".*") if p.suffix.lower() in VIDEO_EXT), None)
     if existing and existing.stat().st_size > 0:
@@ -76,8 +105,6 @@ def download(url: str, info: dict, on_progress: Progress, cancel: threading.Even
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             done = d.get("downloaded_bytes") or 0
-            if total > MAX_BYTES:
-                raise RuntimeError("Video is larger than the 8 GB limit.")
             speed = d.get("speed") or 0
             msg = f"Downloading {done / 1024**2:.0f} MB" + (f" of {total / 1024**2:.0f} MB" if total else "")
             if speed:
@@ -86,9 +113,8 @@ def download(url: str, info: dict, on_progress: Progress, cancel: threading.Even
 
     opts = _ydl_base(cancel) | {
         "outtmpl": str(out_dir / (stem.replace("%", "%%") + ".%(ext)s")),
-        "format": "bv*[height<=2160]+ba/b[height<=2160]/bv*+ba/b",
+        "format": f"bv*[height<={max_height}]+ba/b[height<={max_height}]/bv*+ba/b",
         "merge_output_format": "mp4",
-        "max_filesize": MAX_BYTES,
         "progress_hooks": [hook],
         "windowsfilenames": True,
     }

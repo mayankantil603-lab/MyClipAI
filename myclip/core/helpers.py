@@ -350,9 +350,10 @@ def _install_vision(cancel: threading.Event, on_progress: Progress, ollama_url: 
         save_vision_model(best)
         return f"Ready: {best}"
     import requests
+    root = ollama_url.rstrip("/").rsplit("/v1", 1)[0]     # the address may end in /v1; Ollama's API doesn't
     on_progress(0.05, f"Downloading {VISION_DEFAULT} in Ollama (3.3 GB)")
     try:
-        with requests.post(ollama_url.rstrip("/") + "/api/pull", json={"model": VISION_DEFAULT, "stream": True},
+        with requests.post(root + "/api/pull", json={"model": VISION_DEFAULT, "stream": True},
                            stream=True, timeout=(10, 3600)) as r:
             r.raise_for_status()
             for line in r.iter_lines():

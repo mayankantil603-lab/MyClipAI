@@ -21,7 +21,7 @@ def bgr(hex_rgb: str) -> str:
 
 
 def clean(text: str, upper: bool) -> str:
-    t = re.sub(r"[{}\\]", "", text).strip()
+    t = re.sub(r"[{}\\]", "", " ".join(text.split())).strip()
     return t.upper() if upper else t
 
 
@@ -43,7 +43,7 @@ def group_words(words: list[Word], per_line: int, max_gap: float = 0.7, max_span
     groups: list[list[Word]] = []
     cur: list[Word] = []
     for w in words:
-        brk = cur and (len(cur) >= per_line or w.start - cur[-1].end > max_gap
+        brk = cur and (sum(len(x.text)+1 for x in cur)+len(w.text)>22 or len(cur) >= per_line or w.start - cur[-1].end > max_gap
                        or w.end - cur[0].start > max_span or re.search(r"[.!?,]$", cur[-1].text)
                        or "(" in cur[-1].text)
         if brk:
@@ -79,7 +79,7 @@ def hook_style(W: int, H: int, style: CaptionStyle, top_px: int) -> tuple[str, i
 
 def build_ass(words: list[Word], clip_start: float, clip_end: float, W: int, H: int,
               style: CaptionStyle, position: float | None = None,
-              hook: tuple[str, int, float] | None = None) -> str:
+              hook: tuple[str, int, float] | None = None, credit="") -> str:
     """hook = (text, pixels from the top, seconds shown) for the big line at the start."""
     fs = max(18, int(H * style.size * (W / H if W > H else 1) ** 0.5))
     outline = max(2, int(fs * style.outline))
@@ -107,13 +107,22 @@ def build_ass(words: list[Word], clip_start: float, clip_end: float, W: int, H: 
     base = bgr(style.color)
     cur = hl if style.highlight.upper() != style.color.upper() else base
     lines = []
-    for g in group_words(local, style.words_per_line):
+    if credit:
+        name = clean(" ".join(credit.split()),False)
+        size = max(8,int(min(W*.038,H*.035,W*.85/max(1,len(name)+3))))
+        lines.append(f"Dialogue: 2,0:00:00.00,{ass_time(clip_end-clip_start)},Cap,,0,0,0,,"
+                     f"{{\\an2\\pos({W//2},{int(H*.936)})\\fs{size}\\bord{max(1,size//12)}\\shad0}}By {name}")
+    groups = group_words(sorted(local,key=lambda w:w.start), style.words_per_line)
+    for idx,g in enumerate(groups):
         for i, w in enumerate(g):
             a = w.start if i else g[0].start
             b = g[i + 1].start if i + 1 < len(g) else max(w.end, w.start + 0.25) + 0.1
+            b = min(b,clip_end-clip_start,groups[idx+1][0].start if idx+1<len(groups) else clip_end-clip_start)
+            if b<=a or ass_time(a)==ass_time(b):
+                continue
             text = " ".join(fmt_word(x.text, cur if j == i else base, base) for j, x in enumerate(g))
             pop = "{\\fscx106\\fscy106\\t(0,90,\\fscx100\\fscy100)}" if i == 0 else ""
-            lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(max(b, a + 0.05))},Cap,,0,0,0,,{pop}{text}")
+            lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Cap,,0,0,0,,{pop}{text}")
     if hook and clean(hook[0], True):
         dur = max(1.0, float(hook[2]))
         lines.append(f"Dialogue: 1,{ass_time(0.05)},{ass_time(dur)},Hook,,0,0,0,,"

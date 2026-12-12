@@ -23,15 +23,25 @@ class RenderPlan:
     bleeps: list = field(default_factory=list)    # [(a, b)] in clip time
     bleep_mode: str = "off"
 
-    def to_dict(self) -> dict:
-        return {"center": self.center, "path": [list(p) for p in self.path], "cam": list(self.cam),
-                "hook": self.hook, "bleeps": [list(b) for b in self.bleeps], "bleep_mode": self.bleep_mode}
+    layout: str = ""
+    reason: str = ""
+    masks: list = field(default_factory=list)
+    portraits: list = field(default_factory=list)
+    credit: str = ""
+
+    def to_dict(self):
+        from dataclasses import asdict
+        d = asdict(self)
+        for key in ("path","bleeps"):
+            d[key] = list(map(list,d[key]))
+        return d
 
     @classmethod
-    def from_dict(cls, d: Optional[dict]) -> "RenderPlan":
-        d = d or {}
-        return cls(float(d.get("center", 0.5)), [tuple(p) for p in d.get("path") or []], list(d.get("cam") or []),
-                   str(d.get("hook", "")), [tuple(b) for b in d.get("bleeps") or []], str(d.get("bleep_mode", "off")))
+    def from_dict(cls, d):
+        values = {k:v for k,v in (d or {}).items() if k in cls.__dataclass_fields__ and v is not None}
+        for key in ("path","bleeps"):
+            values[key] = list(map(tuple,values.get(key,[])))
+        return cls(**values)
 
 
 def resolve_framing(cfg: JobConfig, info: MediaInfo, W: int, H: int) -> str:
@@ -61,7 +71,7 @@ def facecam_split(W: int, H: int, cam: list, info: MediaInfo) -> tuple[int, int]
 
 
 def video_filter(mode: str, W: int, H: int, center: float = 0.5, path: Optional[list] = None,
-                 cam: Optional[list] = None, info: Optional[MediaInfo] = None) -> str:
+                 cam: Optional[list] = None, info: Optional[MediaInfo] = None, masks=None, portraits=None) -> str:
     """filter_complex string; output label [v]."""
     if mode == "scale":
         return f"[0:v]scale={W}:{H}:flags=lanczos,setsar=1[v]"
@@ -74,16 +84,33 @@ def video_filter(mode: str, W: int, H: int, center: float = 0.5, path: Optional[
             c = min(max(center, 0.0), 1.0)
             x = f"max(0,min(iw-{W},(iw-{W})*{c:.4f}))"
         return f"[0:v]{fill_scale},crop={W}:{H}:'{x}':'(ih-{H})/2',setsar=1[v]"
-    if mode == "facecam" and cam and info is not None:
-        top, bot = facecam_split(W, H, cam, info)
-        x, y, w, h = (max(0.0, min(1.0, float(v))) for v in cam[:4])
-        c = min(max(center, 0.0), 1.0)
-        gs = f"scale='if(gt(a,{W}/{bot}),-2,{W})':'if(gt(a,{W}/{bot}),{bot},-2)':flags=lanczos"
-        return (f"[0:v]split=2[c][g];"
-                f"[c]crop=iw*{w:.4f}:ih*{h:.4f}:iw*{x:.4f}:ih*{y:.4f},"
-                f"scale={W}:{top}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{top}[top];"
-                f"[g]{gs},crop={W}:{bot}:'max(0,min(iw-{W},(iw-{W})*{c:.4f}))':'(ih-{bot})/2'[bot];"
-                f"[top][bot]vstack=inputs=2,setsar=1[v]")
+    if mode in ("facecam","talk") and cam and info:
+        talk = mode == "talk"
+        boxes = portraits if portraits and (talk or len(portraits)>1) else [cam]
+        n = len(boxes)
+        top, bot = facecam_split(W,H,cam,info)
+        parts = [f"[0:v]split={n+int(not talk)}"+"".join(f"[c{i}]" for i in range(n))+("" if talk else "[g]")]
+        for i,(x,y,w,h) in enumerate(boxes):
+            tw = W if talk or n==1 else (_even(W/2) if i==0 else W-_even(W/2))
+            th = top if not talk else (H if n==1 else (_even(H/2) if i==0 else H-_even(H/2)))
+            # Preserve the entire portrait if filling would cut off much of it.
+            ratio = w*info.width*th/(h*info.height*tw)
+            tile = video_filter("fit" if ratio>1.48 or ratio<.72 else "fill",tw,th)
+            for name in ("a","b","fg","bg","v"):
+                tile = tile.replace(f"[{name}]",f"[{name}{i}]")
+            parts.append(tile.replace("[0:v]",f"[c{i}]crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},"))
+        camera = "[v0]"
+        if n==2:
+            parts.append("[v0][v1]"+("vstack" if talk else "hstack")+"=inputs=2[top]")
+            camera = "[top]"
+        if talk:
+            parts.append(camera+"setsar=1[v]")
+        else:
+            cover = "".join(f"drawbox=x=iw*{x}:y=ih*{y}:w=iw*{w}:h=ih*{h}:color=0x151922:t=fill,"
+                            for x,y,w,h in (masks or [cam]))
+            parts.append(video_filter("fill",W,bot).replace("[0:v]","[g]"+cover).replace("[v]","[bot]"))
+            parts.append(camera+"[bot]vstack=inputs=2,setsar=1[v]")
+        return ";".join(parts)
     # fit with blurred background
     bw, bh = max(2, W // 8 * 2 // 2), max(2, H // 8 * 2 // 2)
     return (f"[0:v]split=2[a][b];"
@@ -95,9 +122,8 @@ def video_filter(mode: str, W: int, H: int, center: float = 0.5, path: Optional[
 
 def caption_position(mode: str, info: MediaInfo, W: int, H: int, default: float, cam: Optional[list] = None) -> float:
     """Distance of the captions from the bottom, as a fraction of the height."""
-    if mode == "facecam" and cam:
-        top, bot = facecam_split(W, H, cam, info)
-        return round(max(0.1, (bot / H) - 0.10), 4)          # just under the seam, on the gameplay
+    if mode in ("facecam","talk"):
+        return 0.15
     if mode != "fit":
         return default
     fg_h = W * info.height / max(info.width, 1)
@@ -138,6 +164,8 @@ def render(src: str, clip: Clip, out_path: str, cfg: JobConfig, info: MediaInfo,
         _render(src, clip, out_path, cfg, info, tr, cancel, plan, on_progress, captions=True)
         return True
     except RuntimeError:
+        if plan.credit:
+            raise  # never silently export without attribution
         if (cfg.captions == "Off" or tr.empty) and not plan.hook:
             raise
     cleanup_partial(out_path)
@@ -149,20 +177,23 @@ def _render(src: str, clip: Clip, out_path: str, cfg: JobConfig, info: MediaInfo
             cancel: threading.Event, plan: RenderPlan, on_progress, captions: bool) -> None:
     W, H = cfg.target_size(info)
     mode = resolve_framing(cfg, info, W, H)
-    if mode == "facecam" and not plan.cam:
+    mode = plan.layout or mode
+    if mode in ("talk","facecam") and not plan.cam:
         mode = "fit"                                 # no facecam found: keep everything visible
-    fc = video_filter(mode, W, H, plan.center, plan.path, plan.cam, info)
+    fc = video_filter(mode, W, H, plan.center, plan.path, plan.cam, info, plan.masks, plan.portraits)
     label = "[v]"
     with tempfile.TemporaryDirectory(prefix="myclip_") as tmp:
         style = CAPTION_STYLES.get(cfg.captions) or CAPTION_STYLES["Bold"]
         if captions:
             words = tr.words_between(clip.start, clip.end) if (cfg.captions != "Off" and not tr.empty) else []
             hook = plan.hook.strip()
-            if words or hook:
+            if words or hook or plan.credit:
                 pos = caption_position(mode, info, W, H, style.position, plan.cam)
+                if plan.credit:
+                    pos = max(.14,pos)
                 hk = (hook, hook_top(mode, info, W, H, plan.cam), min(2.6, max(1.2, clip.duration * 0.25))) \
                     if hook else None
-                ass = build_ass(words, clip.start, clip.end, W, H, style, pos, hk)
+                ass = build_ass(words, clip.start, clip.end, W, H, style, pos, hk, credit=plan.credit)
                 with open(os.path.join(tmp, "c.ass"), "w", encoding="utf-8") as f:
                     f.write(ass)
                 fc += ";[v]subtitles=c.ass[vc]"   # relative path: no Windows escaping issues

@@ -203,6 +203,8 @@ class JobConfig:
     # extras
     hook_text: bool = True           # big hook line at the top for the first seconds
     bleep: str = "off"               # off | beep | mute
+    streamer: str = ""
+    stream_layout: str = "auto"
     learn_channel: str = ""          # YouTube channel whose views tune the scoring ("" = defaults)
 
     def target_size(self, info: Optional[MediaInfo] = None) -> tuple[int, int]:

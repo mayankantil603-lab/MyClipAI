@@ -37,7 +37,7 @@ LENGTHS = [((15, 30), "15–30s"), ((20, 60), "20–60s"), ((30, 90), "30–90s"
 COUNTS = list(range(1, 11))
 ASPECT_OPTS = [("9:16", "9:16", "Shorts, Reels, TikTok"), ("1:1", "1:1"), ("4:5", "4:5", "Instagram feed"),
                ("16:9", "16:9"), ("Original", "Original"), ("Custom", "Custom")]
-FRAMING = [("Auto", "Auto", "Fit for wide gameplay, fill otherwise"),
+FRAMING = [("Auto", "Auto", "Detect gameplay or conversation for vertical clips"),
            ("Fit", "Fit", "Whole frame over a blurred background"),
            ("Fill", "Fill", "Crop to fill, centred"),
            ("Smart", "Follow action", "Crop that follows the face or the motion in the clip"),
@@ -390,6 +390,10 @@ class MainWindow(QMainWindow):
             ag.addWidget(f_, r_ + k // 2, k % 2)
             self.helper_opts[key] = (ch_, hid, f_)
         r_ += (len(HELPER_TOGGLES) + 1) // 2
+        self.streamer = QLineEdit()
+        self.streamer.setPlaceholderText("Blank uses the source channel when available")
+        ag.addWidget(Field("Streamer credit",self.streamer), r_,0,1,2)
+        r_ += 1
         ag.addWidget(Field("Save to", out_row), r_, 0, 1, 2)
         ag.setColumnStretch(0, 1); ag.setColumnStretch(1, 1)
         ov.addWidget(self.adv)
@@ -637,10 +641,13 @@ class MainWindow(QMainWindow):
         self.live = workers.LiveWorker(cfg, opts, self.conns, key)
         self.live.status.connect(self._live_status)
         self.live.clip.connect(self._live_clip)
-        self.live.note.connect(lambda s: self.live_info.setText(s))
+        self.live.note.connect(self._live_note)
         self.live.finished.connect(self._live_done)
         self.live.failed.connect(self._live_failed)
         workers.start(self, self.live, self.live.finished, self.live.failed)
+
+    def _live_note(self, s: str) -> None:
+        self.live_info.setText(s)
 
     def stop_live(self) -> None:
         if not self.live:
@@ -1494,7 +1501,7 @@ class MainWindow(QMainWindow):
             caption_quality=self.cap_quality.value() or "best",
             output_dir=self.out_dir.text().strip(),
             hook_text=self.hook_opt.value() is not False, bleep=self.bleep_opt.value() or "off",
-            learn_channel=self._learn_channel(),
+            learn_channel=self._learn_channel(), streamer=self.streamer.text(),
             **{k: t[0].value() is not False for k, t in getattr(self, "helper_opts", {}).items()})
 
     def generate(self) -> None:
@@ -1673,7 +1680,7 @@ class MainWindow(QMainWindow):
             return
         cfg = self._config()
         for k, v in asdict(cfg).items():
-            if k not in ("source", "connection_id", "llm_model", "learn_channel"):
+            if k not in ("source", "connection_id", "llm_model", "learn_channel", "streamer"):
                 self.qs.setValue(f"job/{k}", v)
 
     def _restore(self) -> None:

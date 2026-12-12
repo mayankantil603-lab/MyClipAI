@@ -28,20 +28,23 @@ PRIVACY = [("private", "Private"), ("unlisted", "Unlisted"), ("public", "Public"
 # ---------------------------------------------------------------- background
 
 class Call(QObject):
-    """Run fn() on a thread; deliver result or error on the GUI thread."""
+    """Run fn() on a thread; deliver the result or error on the GUI thread."""
     ok = Signal(object)
     err = Signal(str)
 
     def __init__(self, fn: Callable, on_ok: Callable, on_err: Callable) -> None:
         super().__init__()
         self.fn = fn
-        self.ok.connect(on_ok)
-        self.err.connect(on_err)
+        self.relay = _CallRelay()
+        self.relay.ok.connect(on_ok)
+        self.relay.err.connect(on_err)
         _keep.add(self)
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self) -> None:
         try:
+            self.ok.connect(self.relay.ok)
+            self.err.connect(self.relay.err)
             self.ok.emit(self.fn())
         except Cancelled:
             self.err.emit("Cancelled")
@@ -49,6 +52,11 @@ class Call(QObject):
             self.err.emit(str(exc) or exc.__class__.__name__)
         finally:
             QTimer.singleShot(0, lambda: _keep.discard(self))
+
+
+class _CallRelay(QObject):
+    ok = Signal(object)
+    err = Signal(str)
 
 
 _keep: set = set()

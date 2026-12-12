@@ -72,7 +72,8 @@ def run(cfg: JobConfig, store: Optional[ConnectionStore], emit: Emit, cancel: th
         info_dict = sources.fetch_info(src, cancel, want_comments=cfg.use_external)
         check()
         res.title = info_dict.get("title") or "Video"
-        media = sources.download(src, info_dict, lambda f, m: emit("Import", f, m), cancel)
+        media = sources.download(src, info_dict, lambda f, m: emit("Import", f, m), cancel,
+                                 sources.QUALITY_HEIGHT.get(cfg.quality, 1080))
     else:
         if not os.path.isfile(src):
             raise RuntimeError("File not found. Check the path or drop the file again.")
@@ -385,29 +386,22 @@ def run(cfg: JobConfig, store: Optional[ConnectionStore], emit: Emit, cancel: th
     n = len(final)
     mode = render.resolve_framing(cfg, info, W, H)
     cam: list = []
-    if mode == "facecam":
+    stream_mode = mode=="facecam" or (cfg.framing.lower()=="auto" and H>W and info.width>info.height)
+    if stream_mode:
         cam = list(saved_facecam(res.source) or [])
-        if not cam and cfg.use_faces and helpers.installed("faces"):
-            try:
-                emit("Render", 0.0, "Finding your facecam")
-                from . import faces
-                cam = list(faces.detect_facecam(media, info, cancel) or [])
-            except Cancelled:
-                raise
-            except Exception as exc:
-                print(f"[MyClip] facecam detection failed: {exc}", flush=True)
-        if cam:
-            res.used.append("Facecam layout")
-        else:
-            warn("No facecam was found, so clips use Fit. Open a clip and drag the facecam box to set it."
-                 if helpers.installed("faces") else
-                 "Facecam layout needs Face tracking (Settings → AI helpers). Clips use Fit for now.")
+        if not (cfg.use_faces and helpers.installed("faces")):
+            warn("Automatic layouts need Face tracking in Settings > AI helpers. Saved camera boxes still work.")
+    credit = (cfg.streamer.strip() or info_dict.get("channel") or info_dict.get("uploader") or "").strip()
+    if stream_mode and not credit:
+        warn("No streamer name available. Set Streamer credit or edit it on the Facecam tab.")
     tracked = 0
     smart_thumbs = cfg.sharp_thumbs
     for i, c in enumerate(final):
         check()
         plan = plans[i]
-        plan.cam = cam
+        plan.credit = credit
+        if stream_mode:
+            apply_stream(plan,cam,cfg,mode,media,c,info,cancel,tr,warn,emit,i,n)
         if mode == "smart":
             emit("Render", i / n, f"Tracking the action for clip {i + 1}")
             path = None
@@ -451,6 +445,27 @@ def run(cfg: JobConfig, store: Optional[ConnectionStore], emit: Emit, cancel: th
     write_manifest(res, cfg, info.duration, time.time() - t0)
     emit("Render", 1, f"Done in {_fmt(time.time() - t0)}")
     return res
+
+
+def apply_stream(plan,cam,cfg,mode,media,c,info,cancel,tr,warn,emit,i=0,n=1):
+    plan.masks = [cam] if cam else []
+    plan.layout = "facecam" if cam else "fit"
+    plan.reason = "Saved box" if cam else "Face tracking unavailable"
+    if cfg.use_faces and helpers.installed("faces"):
+        emit("Render", i/n, f"Checking cameras for clip {i+1}")
+        try:
+            from .stream import inspect
+            speech = " ".join(w.text for w in tr.words_between(c.start,c.end))
+            plan.masks,plan.portraits,plan.layout,plan.reason = inspect(media,c,info,cancel,speech,cam)
+        except Cancelled:
+            raise
+        except Exception as exc:
+            warn(f"Camera analysis failed on clip {i+1}: {exc}")
+    if plan.masks:
+        plan.cam = plan.masks[0]
+        if cfg.stream_layout in ("talk","facecam") or mode=="facecam":
+            plan.layout = "talk" if cfg.stream_layout=="talk" else "facecam"
+            plan.reason = "Requested layout"
 
 
 def _summarise(useds: list[str]) -> str:
